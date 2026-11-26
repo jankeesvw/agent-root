@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs agent-root against stand-ins for pkexec, notify-send and omarchy-shell
-# that write down how they were called, so no dialog or notification appears.
+# Runs agent-root against stand-ins for pkexec and omarchy-shell that write
+# down how they were called, so no dialog appears.
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -20,21 +20,6 @@ printf '%s\n' "$@" >"$LOG/pkexec"
 [ -n "${PKEXEC_SLEEP:-}" ] && exec sleep "$PKEXEC_SLEEP"
 exit "${PKEXEC_EXIT:-0}"
 EOF
-# The outcome replaces the first notification, so it goes to its own file.
-# OLD_NOTIFY acts like libnotify before 0.7.10, which has no --print-id.
-cat >"$stubs/notify-send" <<'EOF'
-#!/usr/bin/env bash
-case " $* " in
-  *" --print-id "*) [ -n "${OLD_NOTIFY:-}" ] && exit 1 ;;
-esac
-case " $* " in
-  *" --replace-id="*) printf '%s\n' "$@" >"$LOG/notify-send.report" ;;
-  *) printf '%s\n' "$@" >"$LOG/notify-send" ;;
-esac
-[ -n "${NOTIFY_FAILS:-}" ] && exit 1
-case " $* " in *" --print-id "*) echo 42 ;; esac
-exit 0
-EOF
 # Without OMARCHY it answers like omarchy-shell on a desktop where the
 # Omarchy shell isn't running. OMARCHY=ok is a shell that takes the label,
 # OMARCHY=old one from before the polkit dialog could carry one.
@@ -49,7 +34,7 @@ esac
 EOF
 chmod +x "$stubs"/*
 
-# A PATH with the basics but no pkexec or notify-send, to add stubs to.
+# A PATH with the basics but no pkexec or omarchy-shell, to add stubs to.
 bare="$work/bare"
 mkdir -p "$bare"
 for tool in bash env sed realpath dirname ls sleep cat; do
@@ -97,16 +82,12 @@ mentions() {
   grep -qF -- "$2" "$log/$1" 2>/dev/null
 }
 
-lacks() {
-  ! grep -qF -- "$2" "$log/$1" 2>/dev/null
-}
-
 no_process() {
   ! pgrep -f "$1" >/dev/null
 }
 
 unset AGENT_ROOT_REASON AGENT_ROOT_HINT AGENT_ROOT_ALLOW_USER_PATHS
-unset PKEXEC_EXIT PKEXEC_SLEEP NOTIFY_FAILS OLD_NOTIFY TEST_PATH OMARCHY
+unset PKEXEC_EXIT PKEXEC_SLEEP TEST_PATH OMARCHY
 
 # Usage
 
@@ -135,28 +116,12 @@ check "--help prints the usage" grep -q "usage: agent-root" <<<"$output"
 run "List /root" ls -la /root
 check "the command runs through pkexec by its full path" called_with pkexec "--disable-internal-agent"$'\n'"$ls_path"$'\n-la\n/root'
 check "it exits like pkexec" [ "$status" -eq 0 ]
-check "the notification names the reason" mentions notify-send "Root needed: List /root"
-check "the notification shows the command" mentions notify-send "$ls_path -la /root"
-check "the notification says where to approve" mentions notify-send "Approve it in the system dialog"
-check "afterwards the notification says it is done" mentions notify-send.report "Done: List /root"
-check "that replaces the first notification" mentions notify-send.report "--replace-id=42"
-check "and goes away on its own" mentions notify-send.report "--expire-time=5000"
 
 run "Make a file" touch "" "/tmp/a file with spaces"
 check "arguments keep their spaces and empty ones" called_with pkexec "--disable-internal-agent"$'\n'"$touch_path"$'\n\n/tmp/a file with spaces'
-check "the notification quotes them" mentions notify-send "$touch_path '' '/tmp/a file with spaces'"
 
 run "Edit a file" sed -i 's/<b>x/&y/' /etc/hosts
-check "markup in the command is escaped in the notification" mentions notify-send "'s/&lt;b&gt;x/&amp;y/'"
-check "and not passed on as markup" lacks notify-send "<b>"
-check "the command itself is unchanged" called_with pkexec "--disable-internal-agent"$'\n'"$sed_path"$'\n-i\ns/<b>x/&y/\n/etc/hosts'
-
-long="$(printf 'x%.0s' {1..80})"
-run "List a long path" ls "/root/$long"
-check "a command the dialog cuts short is pointed out" mentions notify-send "The dialog shows only part of this command"
-
-AGENT_ROOT_HINT="Touch your security key" run "List /root" ls /root
-check "the hint can be replaced" mentions notify-send "Touch your security key"
+check "the command reaches pkexec unchanged" called_with pkexec "--disable-internal-agent"$'\n'"$sed_path"$'\n-i\ns/<b>x/&y/\n/etc/hosts'
 
 # Which program runs
 
@@ -178,7 +143,7 @@ check "AGENT_ROOT_ALLOW_USER_PATHS lets it run" called_with pkexec "--disable-in
 # The reason from the environment, for yay and paru
 
 AGENT_ROOT_REASON="List /root" run ls /root
-check "the reason can come from the environment" mentions notify-send "Root needed: List /root"
+check "the reason can come from the environment" mentions omarchy-shell "List /root"
 check "then every argument is the command" called_with pkexec "--disable-internal-agent"$'\n'"$ls_path"$'\n/root'
 
 AGENT_ROOT_REASON="An old reason" run "List /root" ls /root
@@ -190,11 +155,9 @@ check "and nothing runs" [ ! -e "$log/pkexec" ]
 
 PKEXEC_EXIT=126 run "List /root" ls /root
 check "a dismissed dialog exits 126" [ "$status" -eq 126 ]
-check "a dismissal is reported as declined" mentions notify-send.report "Declined: List /root"
 
 PKEXEC_EXIT=1 run "List /root" ls /root
 check "a failing command exits like it" [ "$status" -eq 1 ]
-check "a failure is reported with its exit status" mentions notify-send.report "Failed (exit 1): List /root"
 
 rm -rf "$log"
 mkdir -p "$log"
@@ -207,25 +170,10 @@ wait "$pid"
 status=$?
 output=""
 check "an interrupted run exits 143" [ "$status" -eq 143 ]
-check "and is reported as interrupted, not done" mentions notify-send.report "Interrupted: List /root"
 sleep 0.2
 check "and takes pkexec and its dialog down with it" no_process "sleep 37.5"
 
-# Without notifications
-
-NOTIFY_FAILS=1 run "List /root" ls /root
-check "the command still runs when notifications fail" called_with pkexec "--disable-internal-agent"$'\n'"$ls_path"$'\n/root'
-check "nothing is reported when no notification was shown" [ ! -e "$log/notify-send.report" ]
-
-OLD_NOTIFY=1 run "List /root" ls /root
-check "an old notify-send still shows the notification" mentions notify-send "Root needed: List /root"
-check "without an outcome to replace it with" [ ! -e "$log/notify-send.report" ]
-
-mkdir -p "$work/no-notify"
-ln -s "$stubs/pkexec" "$work/no-notify/pkexec"
-TEST_PATH="$work/no-notify:$bare" run "List /root" "$ls_path" /root
-check "the command runs without notify-send installed" [ "$status" -eq 0 ]
-check "through pkexec" [ -e "$log/pkexec" ]
+# Without pkexec
 
 TEST_PATH="$bare" run "List /root" ls /root
 check "without pkexec it exits 127" [ "$status" -eq 127 ]
@@ -233,21 +181,20 @@ check "and says what is missing" grep -q "pkexec not found" <<<"$output"
 
 # The reason in Omarchy's dialog
 
-run "List /root" ls /root
-check "it offers Omarchy the reason for this command line" called_with omarchy-shell $'omarchy.polkit\nexpect\n'"$ls_path"$' /root\nList /root'
-check "and shows the notification when no Omarchy shell takes it" mentions notify-send "Root needed: List /root"
-
 OMARCHY=ok run "List /root" ls /root
-check "with Omarchy the command still runs through pkexec" called_with pkexec "--disable-internal-agent"$'\n'"$ls_path"$'\n/root'
+check "it gives Omarchy the reason for this command line" called_with omarchy-shell $'omarchy.polkit\nexpect\n'"$ls_path"$' /root\nList /root'
+check "and runs the command through pkexec" called_with pkexec "--disable-internal-agent"$'\n'"$ls_path"$'\n/root'
 check "and exits like it" [ "$status" -eq 0 ]
-check "the reason is only in the dialog, not in a notification" [ ! -e "$log/notify-send" ]
-check "and no outcome is shown either" [ ! -e "$log/notify-send.report" ]
 
 OMARCHY=ok PKEXEC_EXIT=126 run "List /root" ls /root
 check "a dismissed Omarchy dialog still exits 126" [ "$status" -eq 126 ]
 
+run "List /root" ls /root
+check "without Omarchy's shell the command still runs" called_with pkexec "--disable-internal-agent"$'\n'"$ls_path"$'\n/root'
+check "and nothing is printed about it" [ -z "$output" ]
+
 OMARCHY=old run "List /root" ls /root
-check "an Omarchy dialog without labels gets the notification" mentions notify-send "Root needed: List /root"
+check "nor with an Omarchy from before the label" [ "$status" -eq 0 ]
 
 OMARCHY=ok AGENT_ROOT_HINT="Touch your security key" run "List /root" ls /root
 check "the hint goes in the dialog after the reason" mentions omarchy-shell "List /root · Touch your security key"
@@ -255,24 +202,25 @@ check "the hint goes in the dialog after the reason" mentions omarchy-shell "Lis
 OMARCHY=ok run $'List\n/root' ls /root
 check "the label stays on one line" mentions omarchy-shell "List /root"
 
+long="$(printf 'x%.0s' {1..80})"
 OMARCHY=ok run "List /root" ls "/root/$long"
 line="$ls_path /root/$long"
 short="$(head -c 38 <<<"$line") ... $(printf '%s' "$line" | tail -c 37)"
 check "a long command line is labeled as the dialog cuts it" mentions omarchy-shell "$short"
-check "and still gets the notification with all of it" mentions notify-send "$ls_path /root/$long"
+check "and still runs" called_with pkexec "--disable-internal-agent"$'\n'"$ls_path"$'\n'"/root/$long"
 
 wide="$(printf 'é%.0s' {1..40})"
 OMARCHY=ok run "List /root" ls "/root/$wide"
 line="$ls_path /root/$wide"
 short="$(head -c 38 <<<"$line") ... $(printf '%s' "$line" | tail -c 37)"
 check "it is cut by bytes, like pkexec does" mentions omarchy-shell "$short"
-check "so the notification comes for it as well" mentions notify-send "Root needed: List /root"
 
 OMARCHY=ok run "List a file" ls "/root/it's"
-check "a command line with a quote is offered to Omarchy too" mentions omarchy-shell "$ls_path /root/it's"
-check "and gets no notification" [ ! -e "$log/notify-send" ]
+check "a command line with a quote gets the label too" mentions omarchy-shell "$ls_path /root/it's"
 
-TEST_PATH="$work/no-notify:$bare" run "List /root" "$ls_path" /root
+mkdir -p "$work/only-pkexec"
+ln -s "$stubs/pkexec" "$work/only-pkexec/pkexec"
+TEST_PATH="$work/only-pkexec:$bare" run "List /root" "$ls_path" /root
 check "without omarchy-shell installed the command still runs" [ "$status" -eq 0 ]
 check "and nothing is printed about it" [ -z "$output" ]
 

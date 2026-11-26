@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # agent-root - run one command as root after a person approves it in the
-# system's polkit dialog, which says why it is needed on Omarchy, and a
-# notification does elsewhere. Made for coding agents, which have no terminal
-# to type a sudo password in.
+# polkit dialog. On Omarchy that dialog also says why, in the agent's words.
+# Made for coding agents, which have no terminal to type a sudo password in.
 #
 # Usage:
 #   agent-root "why root is needed" command [args...]
@@ -14,9 +13,9 @@ usage() {
 usage: agent-root "why root is needed" command [args...]
        AGENT_ROOT_REASON="why" command-that-calls-sudo --sudo agent-root ...
 
-Runs the command through pkexec. The polkit dialog shows the command, the
-reason goes in that dialog on Omarchy and in a notification elsewhere, and the
-command only runs once it is approved.
+Runs the command through pkexec. The polkit dialog shows the command, on
+Omarchy with the reason above it, and the command only runs once it is
+approved.
 EOF
 }
 
@@ -61,10 +60,9 @@ if ! command -v pkexec >/dev/null 2>&1; then
   exit 127
 fi
 
-# pkexec looks the program up in your PATH. Do that here, so the notification
-# names the same file as the dialog, and refuse a program you can change
-# yourself: approving it approves whatever that file holds when it runs, and a
-# copy of pacman in ~/.local/bin would get the dialog as well.
+# pkexec looks the program up in your PATH. Do that here, to refuse a program
+# you can change yourself: approving it approves whatever that file holds when
+# it runs, and a copy of pacman in ~/.local/bin would get the dialog as well.
 if ! program=$(type -P -- "$1"); then
   echo "agent-root: $1: command not found" >&2
   exit 127
@@ -83,96 +81,25 @@ fi
 shift
 set -- "$program" "$@"
 
-# pkexec's dialog shows the command line, cut down to its first 38 and last
-# 37 bytes when it is longer than 80. Work that out the same way, to label the
-# dialog and to know when it hides part of the command.
-dialog_line() {
-  local LC_ALL=C
-  shown="$*"
-  cut=""
-  if [ "${#shown}" -gt 80 ]; then
-    shown="${shown:0:38} ... ${shown:${#shown}-37}"
-    cut=1
-  fi
-}
-dialog_line "$@"
-
 # Omarchy's polkit dialog has room above the password field for a label that a
-# command sets for its next prompt: the one that runs exactly this command
-# line, within a minute. The label goes on top with the command line under it,
-# so the reason goes there instead of in a notification. The label is kept to
-# one line, so it can't push the command out of view.
+# command sets for its next prompt: the one that runs this command line, within
+# a minute. The label goes on top, with the command line under it. pkexec cuts
+# a command line longer than 80 bytes down to its first 38 and last 37 bytes,
+# so Omarchy gets it the way pkexec will show it. The label is kept to one
+# line, so it can't push the command out of view. Without Omarchy's shell this
+# fails quietly, and the dialog shows only the command.
+shown() {
+  local LC_ALL=C line="$*"
+  if [ "${#line}" -gt 80 ]; then
+    line="${line:0:38} ... ${line:${#line}-37}"
+  fi
+  printf '%s' "$line"
+}
 label="$reason"
 if [ -n "${AGENT_ROOT_HINT:-}" ]; then
   label="$label · $AGENT_ROOT_HINT"
 fi
-label=${label//[$'\n\r\t']/ }
-in_dialog=""
-if [ "$(omarchy-shell omarchy.polkit expect "$shown" "$label" 2>/dev/null)" = ok ]; then
-  in_dialog=1
-fi
-
-# Elsewhere the dialog shows the command but has no room for a reason, so that
-# goes in a notification. The hint comes first: notifications are often cut
-# off after a few lines and the command can be long. AGENT_ROOT_HINT replaces
-# it, say with "Touch your security key" when the dialog only mentions a
-# password.
-hint="${AGENT_ROOT_HINT:-Approve it in the system dialog}"
-
-# When the dialog cuts the command short, the notification is the only place
-# to read all of it, so it comes on Omarchy too.
-if [ -n "$cut" ]; then
-  hint="$hint. The dialog shows only part of this command"
-fi
-
-# The command is shown quoted where it needs to be, so spaces and empty
-# arguments stay visible, and escaped, because notification daemons render
-# markup in the body.
-quote() {
-  local arg out=""
-  for arg in "$@"; do
-    case "$arg" in
-      "" | *[!A-Za-z0-9_./:=,+@%-]*) out+=" ${arg@Q}" ;;
-      *) out+=" $arg" ;;
-    esac
-  done
-  printf '%s' "${out# }"
-}
-escape() { sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g' <<<"$1"; }
-body=$(escape "$hint")$'\n'$(escape "$(quote "$@")")
-
-notify() { notify-send --app-name=agent-root "$@" 2>/dev/null; }
-
-# libnotify before 0.7.10 has no --print-id. Then the notification is sent
-# without it, and there is no id to replace with the outcome later.
-id=""
-if [ -z "$in_dialog" ] || [ -n "$cut" ]; then
-  if ! id=$(notify --print-id --urgency=critical "Root needed: $reason" "$body"); then
-    id=""
-    notify --urgency=critical "Root needed: $reason" "$body" || true
-  fi
-fi
-
-# Once the command is done the notification turns into a short one saying how
-# it went, which disappears on its own. Closing it outright would be neater,
-# but not every notification daemon removes a toast when the sender asks.
-status=""
-# shellcheck disable=SC2317,SC2329 # runs from the EXIT trap
-report() {
-  [ -n "$id" ] || return 0
-  local summary
-  case "${status:-interrupted}" in
-    0) summary="Done: $reason" ;;
-    126) summary="Declined: $reason" ;;
-    interrupted) summary="Interrupted: $reason" ;;
-    *) summary="Failed (exit $status): $reason" ;;
-  esac
-  local args=(--replace-id="$id" --urgency=low --expire-time=5000)
-  # --transient arrived in libnotify 0.7.11, a version after --replace-id.
-  notify "${args[@]}" --transient "$summary" >/dev/null ||
-    notify "${args[@]}" "$summary" >/dev/null || true
-}
-trap report EXIT
+omarchy-shell omarchy.polkit expect "$(shown "$@")" "${label//[$'\n\r\t']/ }" >/dev/null 2>&1 || true
 
 # Without a polkit agent in the session, pkexec asks for the password on the
 # terminal instead. An agent can't answer that, so outside a terminal pkexec
@@ -182,18 +109,6 @@ if ! [ -t 0 ]; then
 fi
 
 # pkexec starts in /root with a minimal environment, and exits 126 when the
-# dialog is dismissed. It runs in the background so that when the agent gives
-# up on the command, say after a timeout, the dialog is closed with it rather
-# than left waiting for an approval nobody will see the result of.
-pkexec "$@" <&0 &
-child=$!
-# shellcheck disable=SC2317,SC2329 # runs from the signal traps
-interrupt() {
-  kill -TERM "$child" 2>/dev/null || true
-  exit "$1"
-}
-trap 'interrupt 129' HUP
-trap 'interrupt 130' INT
-trap 'interrupt 143' TERM
-wait "$child" && status=0 || status=$?
-exit "$status"
+# dialog is dismissed. An agent that gives up on the command, say after a
+# timeout, stops pkexec itself, and the dialog closes with it.
+exec pkexec "$@"
