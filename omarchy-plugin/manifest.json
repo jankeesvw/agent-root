@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "agent-root.polkit",
+  "name": "Agent Root Polkit",
+  "version": "1.0.0",
+  "author": "Douglas",
+  "description": "Omarchy polkit dialog that shows the agent's reason and the full untruncated pkexec command.",
+  "omarchy": {
+    "capabilities": [
+      "authentication"
+    ],
+    "clonedFrom": "omarchy.polkit"
+  },
+  "kinds": [
+    "service"
+  ],
+  "keepLoaded": true,
+  "entryPoints": {
+    "service": "PolkitAgent.qml"
+  }
+}
