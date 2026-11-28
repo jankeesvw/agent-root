@@ -34,6 +34,21 @@ Item {
   property string resolvedCommand: ""
   property string expectedReason: ""
   property var expectedLabels: []
+  property var ansiPalette: ({})
+  property var zshHighlightStyles: ({})
+  property bool copiedFeedback: false
+  readonly property var syntaxPalette: ({
+    command: ansiPalette.color2 || String(root.accent),
+    danger: ansiPalette.color1 || String(Commons.Color.urgent),
+    flag: ansiPalette.color3 || String(root.accent),
+    path: ansiPalette.color6 || String(root.foreground),
+    string: ansiPalette.color3 || String(root.foreground),
+    operator: ansiPalette.color1 || String(Commons.Color.urgent),
+    variable: ansiPalette.color5 || String(root.accent),
+    muted: ansiPalette.color8 || String(Commons.Color.muted),
+    foreground: ansiPalette.foreground || String(root.foreground)
+  })
+  readonly property string highlightedCommand: PolkitModel.highlightCommand(displayCommand, syntaxPalette, zshHighlightStyles)
   property bool responseRequired: false
   property bool responseVisible: false
   property bool failed: false
@@ -104,6 +119,16 @@ Item {
     resolveCmdProc.running = true
   }
 
+  function copyTextToClipboard(text) {
+    var payload = String(text || "")
+    if (!payload) return
+    if (copyProc.running) copyProc.running = false
+    copyProc.command = ["wl-copy", "--", payload]
+    copyProc.running = true
+    copiedFeedback = true
+    copiedTimer.restart()
+  }
+
   function resetSnapshot() {
     currentMessage = ""
     currentActionId = ""
@@ -112,6 +137,7 @@ Item {
     shortCommand = ""
     resolvedCommand = ""
     expectedReason = ""
+    copiedFeedback = false
     responseRequired = false
     responseVisible = false
     failed = false
@@ -226,11 +252,47 @@ Item {
     onTriggered: root.errorFlash = false
   }
 
+  Timer {
+    id: copiedTimer
+    interval: 1400
+    repeat: false
+    onTriggered: root.copiedFeedback = false
+  }
+
+  Process {
+    id: copyProc
+  }
+
   SequentialAnimation {
     id: shakeAnimation
     NumberAnimation { target: root; property: "shakeOffset"; to: -8; duration: Style.duration(35); easing.type: Easing.OutQuad }
     NumberAnimation { target: root; property: "shakeOffset"; to: 8; duration: Style.duration(50); easing.type: Easing.InOutQuad }
     NumberAnimation { target: root; property: "shakeOffset"; to: 0; duration: Style.duration(55); easing.type: Easing.OutQuad }
+  }
+
+  FileView {
+    id: themeColorsFile
+    path: Commons.Color.currentThemePath + "/colors.toml"
+    watchChanges: true
+    printErrors: false
+    onLoaded: root.ansiPalette = PolkitModel.parseAnsiPalette(text())
+    onFileChanged: reload()
+  }
+
+  FileView {
+    id: zshThemeFile
+    path: Commons.Color.currentThemePath + "/zsh-syntax-highlighting.zsh"
+    watchChanges: true
+    printErrors: false
+    onLoaded: root.zshHighlightStyles = PolkitModel.parseZshHighlightStyles(text())
+    onLoadFailed: root.zshHighlightStyles = ({})
+    onFileChanged: reload()
+  }
+
+  Connections {
+    target: Commons.Color
+    function onBackgroundChanged() { themeColorsFile.reload(); zshThemeFile.reload() }
+    function onAccentChanged() { themeColorsFile.reload(); zshThemeFile.reload() }
   }
 
   FileView {
@@ -396,18 +458,73 @@ Item {
           width: parent.width
           spacing: Style.space(8)
 
-          Text {
-            id: headerLabel
-            visible: root.headerText.length > 0
+          Item {
+            visible: root.headerText.length > 0 || root.hasCommand
             width: parent.width
-            textFormat: Text.PlainText
-            text: root.headerText
-            color: root.expectedReason.length > 0 ? root.foreground : root.foreground
-            opacity: root.expectedReason.length > 0 ? 0.9 : 0.68
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.bodySmall
-            font.weight: root.expectedReason.length > 0 ? Font.Medium : Font.Normal
-            wrapMode: Text.Wrap
+            height: Math.max(headerLabel.implicitHeight, copyBtn.visible ? copyBtn.height : 0)
+
+            Text {
+              id: headerLabel
+              visible: root.headerText.length > 0
+              anchors.left: parent.left
+              anchors.right: copyBtn.visible ? copyBtn.left : parent.right
+              anchors.rightMargin: copyBtn.visible ? Style.space(8) : 0
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: root.headerText
+              color: root.foreground
+              opacity: root.expectedReason.length > 0 ? 0.9 : 0.68
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              font.weight: root.expectedReason.length > 0 ? Font.Medium : Font.Normal
+              wrapMode: Text.Wrap
+            }
+
+            Rectangle {
+              id: copyBtn
+              visible: root.hasCommand
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              width: copyRow.implicitWidth + Style.space(12)
+              height: Style.space(22)
+              radius: Math.max(0, root.cornerRadius - Style.space(2))
+              color: copyMouse.containsMouse ? Util.alpha(root.foreground, 0.14) : Util.alpha(root.foreground, 0.06)
+
+              Row {
+                id: copyRow
+                anchors.centerIn: parent
+                spacing: Style.space(5)
+
+                Text {
+                  textFormat: Text.PlainText
+                  text: root.copiedFeedback ? "\uf00c" : "\uf0c5"
+                  color: root.copiedFeedback ? root.accent : root.foreground
+                  opacity: root.copiedFeedback ? 1.0 : 0.7
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                }
+
+                Text {
+                  textFormat: Text.PlainText
+                  text: root.copiedFeedback ? "Copied" : "Copy"
+                  color: root.copiedFeedback ? root.accent : root.foreground
+                  opacity: root.copiedFeedback ? 1.0 : 0.7
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                }
+              }
+
+              MouseArea {
+                id: copyMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                  root.copyTextToClipboard(root.displayCommand)
+                  root.refocus()
+                }
+              }
+            }
           }
 
           Rectangle {
@@ -436,16 +553,33 @@ Item {
               boundsBehavior: Flickable.StopAtBounds
               interactive: contentHeight > height
 
-              Text {
+              TextEdit {
                 id: commandText
                 width: commandFlick.width
-                textFormat: Text.PlainText
-                text: root.displayCommand
+                readOnly: true
+                selectByMouse: true
+                activeFocusOnPress: true
+                textFormat: TextEdit.RichText
+                text: root.highlightedCommand
                 color: root.foreground
+                selectionColor: Util.alpha(root.accent, 0.45)
+                selectedTextColor: root.foreground
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.body
-                wrapMode: Text.Wrap
-                lineHeight: 1.3
+                wrapMode: TextEdit.Wrap
+                Keys.onPressed: function(event) {
+                  if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_C) {
+                    var sel = commandText.selectedText
+                    root.copyTextToClipboard(sel && sel.length > 0 ? sel : root.displayCommand)
+                    event.accepted = true
+                  } else if (event.key === Qt.Key_Escape) {
+                    root.cancelRequest()
+                    event.accepted = true
+                  } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                    if (root.responseRequired) root.submitResponse()
+                    event.accepted = true
+                  }
+                }
               }
             }
           }
@@ -528,7 +662,10 @@ Item {
               enabled: root.dialogVisible
               onAccepted: root.submitResponse()
               Keys.onPressed: function(event) {
-                if (event.key === Qt.Key_Escape) {
+                if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_C && passwordInput.text.length === 0 && root.hasCommand) {
+                  root.copyTextToClipboard(root.displayCommand)
+                  event.accepted = true
+                } else if (event.key === Qt.Key_Escape) {
                   root.cancelRequest()
                   event.accepted = true
                 }
