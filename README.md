@@ -85,6 +85,19 @@ agent-root doesn't make your agent safe: it runs as you, so it can already read 
 - **A padlock instead of the agent's icon.** Omarchy knows a list of agents: Claude Code, Codex, Grok, OpenCode, Cursor, Copilot, Antigravity and a few more.
 - **The dialog closes by itself.** The agent gave up, after two minutes by default in Claude Code. The instruction above asks it for a long timeout.
 
+## Omarchy polkit plugin (full untruncated commands)
+
+`pkexec` cuts command lines longer than 80 bytes down to their first 38 and last 37 bytes in the polkit message. `omarchy-plugin/` is a drop-in Omarchy shell polkit plugin that resolves the live `pkexec` process from `/proc/<pid>/cmdline`, verifies it against `pkexec`'s 80-byte summary, and renders the reason and full wrapped command in one unified dialog above the password field.
+
+To use it on Omarchy:
+
+```bash
+ln -s "$PWD/omarchy-plugin" ~/.config/omarchy/plugins/agent-root.polkit
+omarchy plugin disable omarchy.polkit
+omarchy plugin enable agent-root.polkit
+omarchy restart shell
+```
+
 ## Tests
 
 `test/agent-root_test.sh` runs the script against stand-ins for `pkexec` and `omarchy-shell`. CI runs it and ShellCheck on every push.
